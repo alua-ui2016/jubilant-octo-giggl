@@ -1,0 +1,108 @@
+import time
+import csv
+from selenium import webdriver
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.common.keys import Keys
+
+# ---- Список ИИН для проверки ----
+IIN_LIST = [
+    "920524450707", "981201400133", "010731550612", "931029350695",
+    "961021450742", "710612400547", "960114450160", "030812651698",
+    "971011350941", "900613350552", "991101450702", "010329550436",
+    "010730550852", "950413450749", "940216351202", "911201400854",
+    "000828551247", "020412551328", "990831351116", "831015450095",
+    "851013450598", "880711350767", "950728351063",
+]
+
+URL = "https://aisoip.adilet.gov.kz/debtors"
+
+# ---- Градация ----
+def grade(debts: int) -> str:
+    if debts == 0:
+        return "✅ Чисто — не в реестре"
+    elif debts <= 2:
+        return "🟢 Перспективно"
+    elif debts <= 5:
+        return "🟡 Средняя перспектива"
+    elif debts <= 9:
+        return "🟠 Низкая перспектива"
+    else:
+        return "🔴 Бесперспективно"
+
+def get_debt_count(driver) -> int:
+    """Считывает количество долгов из пагинации."""
+    try:
+        page_text = driver.find_element(By.TAG_NAME, "body").text
+        import re
+        match = re.search(r"\d+-\d+\s+из\s+(\d+)", page_text)
+        if match:
+            return int(match.group(1))
+    except Exception:
+        pass
+    return 0  # Не найден в реестре
+
+def check_iin(driver, wait, iin: str) -> dict:
+    """Проверяет один ИИН через форму физических лиц."""
+    try:
+        # Найти поле ИИН (первый input на странице)
+        iin_input = wait.until(
+            EC.presence_of_element_located((By.CSS_SELECTOR, "input.v-field__input"))
+        )
+        iin_input.clear()
+        iin_input.send_keys(iin)
+        time.sleep(0.5)
+
+        # Нажать НАЙТИ
+        search_btn = driver.find_element(
+            By.XPATH, "//button[normalize-space()='НАЙТИ']"
+        )
+        search_btn.click()
+
+        # Ждать результата (reCAPTCHA + загрузка)
+        time.sleep(4)
+
+        debts = get_debt_count(driver)
+        return {"iin": iin, "debts": debts, "grade": grade(debts), "error": ""}
+
+    except Exception as e:
+        return {"iin": iin, "debts": -1, "grade": "❓ Ошибка", "error": str(e)}
+
+def main():
+    options = webdriver.ChromeOptions()
+    options.add_argument("--window-size=1400,900")
+    # options.add_argument("--headless")  # раскомментировать для фонового режима
+
+    driver = webdriver.Chrome(options=options)
+    wait = WebDriverWait(driver, 15)
+
+    driver.get(URL)
+    time.sleep(3)  # дать загрузиться reCAPTCHA
+
+    results = []
+    for i, iin in enumerate(IIN_LIST, 1):
+        print(f"[{i}/{len(IIN_LIST)}] Проверка ИИН: {iin}")
+        result = check_iin(driver, wait, iin)
+        results.append(result)
+        print(f"  → Долгов: {result['debts']} | {result['grade']}")
+        time.sleep(1.5)  # пауза между запросами
+
+    driver.quit()
+
+    # ---- Вывод в консоль ----
+    print("\n" + "="*65)
+    print(f"{'№':>3} | {'ИИН':^14} | {'Долгов':^6} | Оценка")
+    print("-"*65)
+    for i, r in enumerate(results, 1):
+        print(f"{i:>3} | {r['iin']:^14} | {r['debts']:^6} | {r['grade']}")
+
+    # ---- Сохранить в CSV ----
+    with open("iin_check_results.csv", "w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.DictWriter(f, fieldnames=["iin", "debts", "grade", "error"])
+        writer.writeheader()
+        writer.writerows(results)
+    print("\nРезультаты сохранены в iin_check_results.csv")
+
+if _name_ == "_main_":
+    main()
